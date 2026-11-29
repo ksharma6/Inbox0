@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
-from openai import APIConnectionError
+import pytest
+from openai import APIConnectionError, AuthenticationError
 from src.agent.agent import Agent
 from src.gmail.gmail_reader import GmailReader
 from src.gmail.gmail_writer import GmailWriter
@@ -72,7 +73,7 @@ class TestAgent(unittest.TestCase):
 
     def test_create_chat_completion_retries_transient_failure(self):
         """Transient OpenAI/OpenRouter-compatible errors are retried."""
-        expected_response = MagicMock()
+        expected_response = "<success>"
         transient_error = APIConnectionError(
             message="temporary connection failure",
             request=httpx.Request("POST", "https://example.test/v1/chat/completions"),
@@ -80,7 +81,8 @@ class TestAgent(unittest.TestCase):
         create = self.mock_openai_client.chat.completions.create
         create.side_effect = [transient_error, expected_response]
 
-        result = self.agent._create_chat_completion.retry_with(wait=wait_none())(
+        call_without_wait = self.agent._create_chat_completion.retry_with(wait=wait_none())
+        result = call_without_wait(
             self.agent,
             model="test-model",
             messages=[{"role": "user", "content": "hello"}],
@@ -88,6 +90,28 @@ class TestAgent(unittest.TestCase):
 
         assert result == expected_response
         assert create.call_count == 2
+
+    def test_create_chat_completion_no_retries_nontransient_failure(self):
+        non_transient_error = AuthenticationError(
+            message="Invalid API key",
+            response=httpx.Response(
+                status_code=401,
+                request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"),
+            ),
+            body=None,
+        )
+        create = self.mock_openai_client.chat.completions.create
+        create.side_effect = [non_transient_error, non_transient_error]
+        call_without_wait = self.agent._create_chat_completion.retry_with(wait=wait_none())
+
+        with pytest.raises(AuthenticationError) as auth_info:
+            call_without_wait(
+                self.agent,
+                model="test-model",
+                messages=[{"role": "user", "content": "hello"}],
+            )
+        assert auth_info.value is non_transient_error
+        assert create.call_count == 1
 
     def test_openrouter_chat_completion_privacy(self):
         """OpenRouter requests require ZDR and deny provider data collection."""
