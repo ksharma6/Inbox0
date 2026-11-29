@@ -528,3 +528,28 @@ class TestAgent(unittest.TestCase):
         assert tool_message["content"] == "<approval>"
 
         self.mock_draft_approval_handler.send_draft_for_approval.assert_called_once_with(**draft_args)
+
+    @patch("src.agent.agent.Agent._timed_completion")
+    def test_single_tool_schema_converts_into_tools_payload(self, mock_timed_completion):
+        mock_final_response = self._make_response(
+            content="",
+            tool_calls=self._make_tool_call(
+                tool_call_id="01",
+                name="read_emails",
+                arguments="",
+            ),
+        )
+
+        mock_timed_completion.return_value = mock_final_response
+        tool_schema = ProcessRequestSchema(
+            user_prompt="test user_prompt",
+            llm_tool_schema=self.read_emails_schema,
+            system_message="test system_message",
+        )
+
+        self.agent.process_request(schema=tool_schema, max_iterations=1)
+
+        calls = mock_timed_completion.call_args_list
+        loop_call = calls[0].kwargs
+
+        assert loop_call["tool_choice"] == "auto"
