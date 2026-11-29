@@ -553,3 +553,25 @@ class TestAgent(unittest.TestCase):
         loop_call = calls[0].kwargs
 
         assert loop_call["tool_choice"] == "auto"
+
+    @patch("src.agent.agent.Agent._timed_completion")
+    def test_multi_tool_schema_converts_into_tools_payload(self, mock_timed_completion):
+        """Convert a list of tool schemas into an ordered tools payload sent with tool_choice="auto"."""
+        mock_timed_completion.return_value = self._make_response(content="Final answer", tool_calls=None)
+
+        tool_schema = ProcessRequestSchema(
+            user_prompt="test user_prompt",
+            llm_tool_schema=[self.read_emails_schema, self.send_draft_for_approval_schema],
+            system_message="test system_message",
+        )
+
+        self.agent.process_request(schema=tool_schema, max_iterations=1)
+
+        request = mock_timed_completion.call_args.kwargs
+
+        assert request["tools"] == [
+            {"type": "function", "function": self.read_emails_schema.model_dump()},
+            {"type": "function", "function": self.send_draft_for_approval_schema.model_dump()},
+        ]
+        assert request["tool_choice"] == "auto"
+        assert mock_timed_completion.call_count == 1
