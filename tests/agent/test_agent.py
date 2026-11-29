@@ -91,7 +91,29 @@ class TestAgent(unittest.TestCase):
         assert result == expected_response
         assert create.call_count == 2
 
+    def test_create_chat_completion_raises_after_max_retries(self):
+        """Re-raise the original transient error after three failed attempts without making a fourth."""
+        expected_response = "<success>"
+        transient_error = APIConnectionError(
+            message="API connection failure",
+            request=httpx.Request("POST", "https://example.test/v1/chat/completions"),
+        )
+        create = self.mock_openai_client.chat.completions.create
+        create.side_effect = [transient_error, transient_error, transient_error, expected_response]
+
+        call_without_wait = self.agent._create_chat_completion.retry_with(wait=wait_none())
+
+        with pytest.raises(APIConnectionError) as api_info:
+            call_without_wait(
+                self.agent,
+                model="test-model",
+                messages=[{"role": "user", "content": "hello"}],
+            )
+        assert api_info.value is transient_error
+        assert create.call_count == 3
+
     def test_create_chat_completion_no_retries_nontransient_failure(self):
+        """Raise a non-transient error immediately without retrying."""
         non_transient_error = AuthenticationError(
             message="Invalid API key",
             response=httpx.Response(
