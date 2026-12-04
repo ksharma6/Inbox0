@@ -37,10 +37,25 @@ def draft_approval_handler(gmail_writer, slack_app):
     return draft_approval_handler
 
 
-def test_approving_pending_draft_calls_send_draft_once(draft_approval_handler):
-    # approving a pending draft calls send_draft once
+def test_approving_pending_draft_calls_send_draft_once(draft_approval_handler, gmail_writer, mocker):
+    """approving a pending draft calls send_draft once"""
+
     handler = draft_approval_handler
-    print(handler)
+    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
+    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+
+    gmail_writer.send_draft.return_value = {"id": "msg-01"}
+    body = {
+        "user": {"id": SLACK_USER_ID},
+        "actions": [{"value": f"approve:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}],
+    }
+
+    ack = mocker.Mock()
+    say = mocker.Mock()
+
+    handler.handle_approval_action(ack, body, say)
+
+    gmail_writer.send_draft.assert_called_once()
 
 
 # rejecting a pending draft does not call send_draft or save_draft
