@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock
 
+import pytest
+from slack_bolt import App as SlackApp
 from src.eval.app_mode import AppMode
 from src.gmail.gmail_writer import GmailWriter
 from src.slack_handlers.draft_approval_handler import DraftApprovalHandler
@@ -17,17 +18,29 @@ MOCK_EMAIL = {
 GMAIL_ACCOUNT_ID = "gmail-account-123"
 
 
-class TestDraftApprovalHandler:
-    """Test suite for DraftApprovalHandler class"""
+@pytest.fixture
+def gmail_writer(mocker):
+    gmail_writer = mocker.Mock(spec=GmailWriter)
+    gmail_writer.app_mode = AppMode.LIVE
+    return gmail_writer
 
-    def setUp(self):
-        self.mock_gmail_writer = MagicMock(spec=GmailWriter)
-        self.mock_draft_approval_handler = MagicMock(spec=DraftApprovalHandler)
 
-    def test_send_draft_for_approval_sends_once(self, DRAFT_ID, SLACK_USER_ID, WORKFLOW_RUN_ID):
-        # approving a pending draft calls send_draft once
+@pytest.fixture
+def slack_app(mocker):
+    slack_app = mocker.Mock(spec=SlackApp)
+    return slack_app
 
-        print(DRAFT_ID)
+
+@pytest.fixture
+def draft_approval_handler(gmail_writer, slack_app):
+    draft_approval_handler = DraftApprovalHandler(gmail_writer=gmail_writer, slack_app=slack_app)
+    return draft_approval_handler
+
+
+def test_approving_pending_draft_calls_send_draft_once(draft_approval_handler):
+    # approving a pending draft calls send_draft once
+    handler = draft_approval_handler
+    print(handler)
 
 
 # rejecting a pending draft does not call send_draft or save_draft
