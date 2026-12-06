@@ -58,6 +58,23 @@ def test_approving_pending_draft_calls_send_draft_once(draft_approval_handler, g
     gmail_writer.send_draft.assert_called_once()
 
 
+def test_rejecting_pending_draft_does_not_call_send_or_save_draft(draft_approval_handler, gmail_writer, mocker):
+    """rejecting a pending draft does not call send_draft or save_draft"""
+    handler = draft_approval_handler
+
+    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
+    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+
+    ack = mocker.Mock()
+    say = mocker.Mock()
+    body = {"actions": [{"value": f"reject:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}], "user": {"id": SLACK_USER_ID}}
+    handler.handle_approval_action(ack=ack, body=body, say=say)
+
+    gmail_writer.send_draft.assert_not_called()
+    gmail_writer.save_draft.assert_not_called()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "rejected"
+
+
 # rejecting a pending draft does not call send_draft or save_draft
 # saving a pending draft calls save_draft once
 # a click on an unknown draft_id calls no Gmail method
