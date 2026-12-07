@@ -119,10 +119,22 @@ def test_saving_pending_draft_changes_draft_status_to_saved(draft_approval_handl
     assert handler.pending_drafts[DRAFT_ID]["status"] == "saved"
 
 
-def test_click_on_unknown_draft_id_results_in_no_gmail_calls(gmail_writer):
+def test_click_on_unknown_draft_id_results_in_no_gmail_calls(draft_approval_handler, gmail_writer, ack, say):
     """a click on an unknown draft_id calls no Gmail method"""
+    handler = draft_approval_handler
 
-    pass
+    _seed_draft(handler)
+    body = _make_body(action="approve", draft_id="fake_id")
+
+    handler.handle_approval_action(ack, body, say)
+    say_call = say.call_args
+    error_message = "draft has expired or doesn't exist."
+
+    assert error_message in say_call.kwargs["text"]
+    say.assert_called_once()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "pending"
+    gmail_writer.send_draft.assert_not_called()
+    gmail_writer.save_draft.assert_not_called()
 
 
 def test_gmail_writer_labels(mocker):
