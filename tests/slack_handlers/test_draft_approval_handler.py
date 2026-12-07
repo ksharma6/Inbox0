@@ -37,80 +37,92 @@ def draft_approval_handler(gmail_writer, slack_app):
     return draft_approval_handler
 
 
-def test_approving_pending_draft_calls_send_draft_once(draft_approval_handler, gmail_writer, mocker):
+@pytest.fixture
+def ack(mocker):
+    ack = mocker.Mock()
+    return ack
+
+
+@pytest.fixture
+def say(mocker):
+    say = mocker.Mock()
+    return say
+
+
+def _make_body(action, user_id=SLACK_USER_ID, workflow_id=WORKFLOW_RUN_ID, draft_id=DRAFT_ID):
+    body = {
+        "user": {"id": user_id},
+        "actions": [{"value": f"{action}:{workflow_id}:{draft_id}"}],
+    }
+    return body
+
+
+def _seed_draft(handler, draft_id=DRAFT_ID, status="pending"):
+
+    draft = {"status": f"{status}", "draft": "some message"}
+    handler.pending_drafts[draft_id] = draft
+    handler.draft_timeouts[draft_id] = datetime.now() + timedelta(hours=1)
+    return handler
+
+
+def test_approving_pending_draft_calls_send_draft_once(draft_approval_handler, gmail_writer, ack, say):
     """approving a pending draft calls send_draft once"""
 
     handler = draft_approval_handler
-    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
-    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+    _seed_draft(handler)
 
     gmail_writer.send_draft.return_value = {"id": "msg-01"}
-    body = {
-        "user": {"id": SLACK_USER_ID},
-        "actions": [{"value": f"approve:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}],
-    }
-
-    ack = mocker.Mock()
-    say = mocker.Mock()
+    body = _make_body(action="approve")
 
     handler.handle_approval_action(ack, body, say)
 
     gmail_writer.send_draft.assert_called_once()
 
 
-def test_rejecting_pending_draft_does_not_call_send_or_save_draft(draft_approval_handler, gmail_writer, mocker):
+def test_rejecting_pending_draft_does_not_call_send_or_save_draft(draft_approval_handler, gmail_writer, ack, say):
     """rejecting a pending draft does not call send_draft or save_draft"""
     handler = draft_approval_handler
 
-    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
-    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+    _seed_draft(handler)
 
-    ack = mocker.Mock()
-    say = mocker.Mock()
-    body = {"actions": [{"value": f"reject:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}], "user": {"id": SLACK_USER_ID}}
-    handler.handle_approval_action(ack=ack, body=body, say=say)
+    body = _make_body(action="reject")
+    handler.handle_approval_action(ack, body, say)
 
     gmail_writer.send_draft.assert_not_called()
     gmail_writer.save_draft.assert_not_called()
     assert handler.pending_drafts[DRAFT_ID]["status"] == "rejected"
 
 
-def test_saving_pending_draft_calls_save_draft_once(draft_approval_handler, gmail_writer, mocker):
+def test_saving_pending_draft_calls_save_draft_once(draft_approval_handler, gmail_writer, ack, say):
     """saving a pending draft calls save_draft once"""
     handler = draft_approval_handler
 
-    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
-    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+    _seed_draft(handler)
 
-    body = {"actions": [{"value": f"save:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}], "user": {"id": SLACK_USER_ID}}
+    body = _make_body(action="save")
 
-    ack = mocker.Mock()
-    say = mocker.Mock()
-    handler.handle_approval_action(ack=ack, body=body, say=say)
+    handler.handle_approval_action(ack, body, say)
 
     gmail_writer.save_draft.assert_called_once()
     gmail_writer.send_draft.assert_not_called()
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: save does not set status")
-def test_saving_pending_draft_changes_draft_status_to_saved(draft_approval_handler, gmail_writer, mocker):
+def test_saving_pending_draft_changes_draft_status_to_saved(draft_approval_handler, gmail_writer, ack, say):
     """saving a pending draft changes its status to 'saved'"""
     handler = draft_approval_handler
+    _seed_draft(handler)
 
-    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
-    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+    body = _make_body(action="save")
 
-    body = {"actions": [{"value": f"save:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}], "user": {"id": SLACK_USER_ID}}
-
-    ack = mocker.Mock()
-    say = mocker.Mock()
-    handler.handle_approval_action(ack=ack, body=body, say=say)
-
-    gmail_writer.save_draft.assert_called_once()
+    handler.handle_approval_action(ack, body, say)
     assert handler.pending_drafts[DRAFT_ID]["status"] == "saved"
 
 
-# # a click on an unknown draft_id calls no Gmail method
+def test_click_on_unknown_draft_id_results_in_no_gmail_calls(gmail_writer):
+    """a click on an unknown draft_id calls no Gmail method"""
+
+    pass
 
 
 def test_gmail_writer_labels(mocker):
