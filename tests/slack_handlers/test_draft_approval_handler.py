@@ -75,9 +75,42 @@ def test_rejecting_pending_draft_does_not_call_send_or_save_draft(draft_approval
     assert handler.pending_drafts[DRAFT_ID]["status"] == "rejected"
 
 
-# rejecting a pending draft does not call send_draft or save_draft
-# saving a pending draft calls save_draft once
-# a click on an unknown draft_id calls no Gmail method
+def test_saving_pending_draft_calls_save_draft_once(draft_approval_handler, gmail_writer, mocker):
+    """saving a pending draft calls save_draft once"""
+    handler = draft_approval_handler
+
+    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
+    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+
+    body = {"actions": [{"value": f"save:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}], "user": {"id": SLACK_USER_ID}}
+
+    ack = mocker.Mock()
+    say = mocker.Mock()
+    handler.handle_approval_action(ack=ack, body=body, say=say)
+
+    gmail_writer.save_draft.assert_called_once()
+    gmail_writer.send_draft.assert_not_called()
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: save does not set status")
+def test_saving_pending_draft_changes_draft_status_to_saved(draft_approval_handler, gmail_writer, mocker):
+    """saving a pending draft changes its status to 'saved'"""
+    handler = draft_approval_handler
+
+    handler.pending_drafts[DRAFT_ID] = {"status": "pending", "draft": "some message"}
+    handler.draft_timeouts[DRAFT_ID] = datetime.now() + timedelta(hours=1)
+
+    body = {"actions": [{"value": f"save:{WORKFLOW_RUN_ID}:{DRAFT_ID}"}], "user": {"id": SLACK_USER_ID}}
+
+    ack = mocker.Mock()
+    say = mocker.Mock()
+    handler.handle_approval_action(ack=ack, body=body, say=say)
+
+    gmail_writer.save_draft.assert_called_once()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "saved"
+
+
+# # a click on an unknown draft_id calls no Gmail method
 
 
 def test_gmail_writer_labels(mocker):
