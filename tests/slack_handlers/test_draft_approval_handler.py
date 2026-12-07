@@ -167,6 +167,22 @@ def test_double_clicking_approve_calls_send_draft_once(draft_approval_handler, g
     gmail_writer.send_draft.assert_called_once()
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: uncertain_status not implemented")
+def test_send_uncertain_status_if_send_draft_fails(draft_approval_handler, gmail_writer, ack, say):
+    """check draft status updates to send_uncertain if gmail_writer.send_draft fails"""
+
+    handler = draft_approval_handler
+    _seed_draft(handler)
+
+    body = _make_body(action="approve")
+    gmail_writer.send_draft.side_effect = TimeoutError
+    handler.handle_approval_action(ack, body, say)
+    handler.handle_approval_action(ack, body, say)
+
+    gmail_writer.send_draft.assert_called_once()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "send_uncertain"
+
+
 def test_gmail_writer_labels(mocker):
     """Verify that live mode shows the Approve & Send, Reject, and Save Draft labels."""
 
