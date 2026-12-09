@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Dict, Optional
 
+# import threading
 from slack_bolt import App
 from slack_bolt.context.ack import Ack
 from slack_bolt.context.say import Say
@@ -54,10 +55,10 @@ class DraftApprovalHandler:
         self.draft_timeouts = {}
         self.DRAFT_TIMEOUT_HOURS = 24
 
-        # lock = threading.Lock()
+        # self.lock = threading.Lock()
 
-    def _claim_helper(self, draft: Dict):
-        pass
+    # def _claim_helper(self, draft: Dict):
+    #     pass
 
     def send_draft_for_approval(
         self, draft: Dict, slack_user_id: str, workflow_run_id: Optional[str] = None
@@ -232,8 +233,8 @@ class DraftApprovalHandler:
             # Check if draft has expired
             if datetime.now() > self.draft_timeouts[draft_id]:
                 say(text="❌ This draft has expired.")
-                self._cleanup_draft(draft_id)
-                return
+                draft_data = self.pending_drafts[draft_id]
+                draft_data["status"] = DraftStatus.EXPIRED
 
             # Handle different actions
             if action_type == "approve":
@@ -360,15 +361,3 @@ class DraftApprovalHandler:
                 )
         except Exception as e:
             logging.exception("Error updating original message: %s", e)
-
-    def _cleanup_draft(self, draft_id: str) -> None:
-        """Remove draft from storage
-
-        parameters:
-            draft_id (str): Unique draft identifier
-        """
-        logging.info("Cleaning up draft - draft_id=%s", draft_id)
-        if draft_id in self.pending_drafts:
-            del self.pending_drafts[draft_id]
-        if draft_id in self.draft_timeouts:
-            del self.draft_timeouts[draft_id]
