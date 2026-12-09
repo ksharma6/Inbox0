@@ -1,6 +1,7 @@
 import logging
 import uuid
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Dict, Optional
 
 from slack_bolt import App
@@ -14,6 +15,16 @@ LABELS = {
     AppMode.LIVE: {"approve": "✅ Approve & Send", "reject": "❌ Reject", "save": "💾 Save Draft"},
     AppMode.SHADOW: {"approve": "👍 Would Send", "reject": "👎 Would Reject", "save": "✏️ Would Edit"},
 }
+
+
+class DraftStatus(str, Enum):
+    PENDING = "pending"
+    SENT = "sent"
+    SEND_UNCERTAIN = "send_uncertain"
+    SAVED = "saved"
+    SAVE_UNCERTAIN = "save_uncertain"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
 
 
 class DraftApprovalHandler:
@@ -43,6 +54,11 @@ class DraftApprovalHandler:
         self.draft_timeouts = {}
         self.DRAFT_TIMEOUT_HOURS = 24
 
+        # lock = threading.Lock()
+
+    def _claim_helper(self, draft: Dict):
+        pass
+
     def send_draft_for_approval(
         self, draft: Dict, slack_user_id: str, workflow_run_id: Optional[str] = None
     ) -> Optional[str]:
@@ -69,7 +85,7 @@ class DraftApprovalHandler:
                 "slack_user_id": slack_user_id,
                 "workflow_run_id": workflow_run_id,
                 "created_at": datetime.now(),
-                "status": "pending",
+                "status": DraftStatus.PENDING,
             }
 
             self.draft_timeouts[draft_id] = datetime.now() + timedelta(hours=self.DRAFT_TIMEOUT_HOURS)
@@ -252,13 +268,13 @@ class DraftApprovalHandler:
                 self._update_original_message(draft_id, "✅ *APPROVED & SENT*", "success")
                 say(text=f"✅ Email approved and sent successfully!\n*Message ID:* {result.get('id', 'N/A')}")
 
-                draft_data["status"] = "approved"
+                draft_data["status"] = DraftStatus.SENT
                 draft_data["approved_by"] = user_id
                 draft_data["approved_at"] = datetime.now()
 
             else:
-                say(text="❌ Failed to send email. Please try again.")
-                self._cleanup_draft(draft_id)
+                say(text="The email send status is unknown. Check Sent folder")
+                draft_data["status"] = DraftStatus.SENT_UNCERTAIN
 
         except Exception as e:
             logging.exception("Error approving draft: %s", e)
@@ -280,7 +296,7 @@ class DraftApprovalHandler:
 
             say(text="❌ Email draft rejected.")
 
-            draft_data["status"] = "rejected"
+            draft_data["status"] = DraftStatus.REJECTED
             draft_data["rejected_by"] = user_id
             draft_data["rejected_at"] = datetime.now()
 
