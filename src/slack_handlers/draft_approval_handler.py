@@ -1,10 +1,10 @@
 import logging
+import threading
 import uuid
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Dict, Optional
 
-# import threading
 from slack_bolt import App
 from slack_bolt.context.ack import Ack
 from slack_bolt.context.say import Say
@@ -55,7 +55,7 @@ class DraftApprovalHandler:
         self.draft_timeouts = {}
         self.DRAFT_TIMEOUT_HOURS = 24
 
-        # self.lock = threading.Lock()
+        self.lock = threading.Lock()
 
     # def _claim_helper(self, draft: Dict):
     #     pass
@@ -259,27 +259,31 @@ class DraftApprovalHandler:
             say (Say): Slack say function for responses
         """
         logging.info("Draft approved - draft_id=%s user_id=%s", draft_id, user_id)
-        try:
-            draft_data = self.pending_drafts[draft_id]
-            draft = draft_data["draft"]
+        draft_data = self.pending_drafts[draft_id]
+        draft = draft_data["draft"]
 
+        try:
             result = self.gmail_writer.send_draft(draft)
 
-            if result:
-                self._update_original_message(draft_id, "✅ *APPROVED & SENT*", "success")
-                say(text=f"✅ Email approved and sent successfully!\n*Message ID:* {result.get('id', 'N/A')}")
+        except Exception as e:
+            logging.exception("Error approving draft: %s", e)
+            say(text="❌ An error occurred while sending the email.")
+            result = None
 
+        with self.lock:
+            if result:
                 draft_data["status"] = DraftStatus.SENT
                 draft_data["approved_by"] = user_id
                 draft_data["approved_at"] = datetime.now()
 
             else:
                 say(text="The email send status is unknown. Check Sent folder")
-                draft_data["status"] = DraftStatus.SENT_UNCERTAIN
-
-        except Exception as e:
-            logging.exception("Error approving draft: %s", e)
-            say(text="❌ An error occurred while sending the email.")
+                draft_data["status"] = DraftStatus.SEND_UNCERTAIN
+        if draft_data["status"] == DraftStatus.SENT:
+            self._update_original_message(draft_id, "✅ *APPROVED & SENT*", "success")
+            say(text=f"✅ Email approved and sent successfully!\n*Message ID:* {result.get('id', 'N/A')}")
+        else:
+            say(text="The email send status is unknown. Check Sent folder")
 
     def _handle_reject(self, draft_id: str, user_id: str, say: Say) -> None:
         """Handle draft rejection request
