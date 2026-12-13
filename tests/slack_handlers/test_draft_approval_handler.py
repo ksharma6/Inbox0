@@ -137,7 +137,6 @@ def test_click_on_unknown_draft_id_results_in_no_gmail_calls(draft_approval_hand
     gmail_writer.save_draft.assert_not_called()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: handler does not check status before acting")
 def test_approving_rejected_draft_does_not_call_gmail(draft_approval_handler, gmail_writer, ack, say):
     """approving rejected draft does not call gmail"""
     handler = draft_approval_handler
@@ -151,7 +150,6 @@ def test_approving_rejected_draft_does_not_call_gmail(draft_approval_handler, gm
     assert handler.pending_drafts[DRAFT_ID]["status"] == "rejected"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: handler does not check status before acting")
 def test_double_clicking_approve_calls_send_draft_once(draft_approval_handler, gmail_writer, ack, say):
     """double clicking approve on draft twice calls gmail_writer.send_draft once"""
 
@@ -167,7 +165,6 @@ def test_double_clicking_approve_calls_send_draft_once(draft_approval_handler, g
     gmail_writer.send_draft.assert_called_once()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: uncertain_status not implemented")
 def test_send_uncertain_status_if_send_draft_fails(draft_approval_handler, gmail_writer, ack, say):
     """check draft status updates to send_uncertain if gmail_writer.send_draft fails"""
 

@@ -20,6 +20,7 @@ LABELS = {
 
 class DraftStatus(str, Enum):
     PENDING = "pending"
+    PROCESSING_SEND = "processing send"
     SENT = "sent"
     SEND_UNCERTAIN = "send_uncertain"
     SAVED = "saved"
@@ -262,12 +263,22 @@ class DraftApprovalHandler:
         draft_data = self.pending_drafts[draft_id]
         draft = draft_data["draft"]
 
+        with self.lock:
+            if draft_data["status"] == DraftStatus.PENDING:
+                claimed = True
+                draft_data["status"] = DraftStatus.PROCESSING_SEND
+            else:
+                claimed = False
+
+        if not claimed:
+            say(text="Email has already been processed")
+            return None
+
         try:
             result = self.gmail_writer.send_draft(draft)
 
         except Exception as e:
             logging.exception("Error approving draft: %s", e)
-            say(text="❌ An error occurred while sending the email.")
             result = None
 
         with self.lock:
@@ -275,15 +286,15 @@ class DraftApprovalHandler:
                 draft_data["status"] = DraftStatus.SENT
                 draft_data["approved_by"] = user_id
                 draft_data["approved_at"] = datetime.now()
-
             else:
-                say(text="The email send status is unknown. Check Sent folder")
                 draft_data["status"] = DraftStatus.SEND_UNCERTAIN
-        if draft_data["status"] == DraftStatus.SENT:
+
+        if result:
             self._update_original_message(draft_id, "✅ *APPROVED & SENT*", "success")
             say(text=f"✅ Email approved and sent successfully!\n*Message ID:* {result.get('id', 'N/A')}")
         else:
-            say(text="The email send status is unknown. Check Sent folder")
+            say(text="Send status unknown, please check sent folder")
+            logging.warning("Send status unknown for draft_id: %s", draft_id)
 
     def _handle_reject(self, draft_id: str, user_id: str, say: Say) -> None:
         """Handle draft rejection request
