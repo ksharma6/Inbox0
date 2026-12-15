@@ -20,6 +20,7 @@ LABELS = {
 
 class DraftStatus(str, Enum):
     PENDING = "pending"
+    PROCESSING_SAVE = "processing_save"
     PROCESSING_SEND = "processing send"
     SENT = "sent"
     SEND_UNCERTAIN = "send_uncertain"
@@ -329,18 +330,42 @@ class DraftApprovalHandler:
             say (Say): Slack say function for responses
         """
         logging.info("Draft saved - draft_id=%s user_id=%s", draft_id, user_id)
+
+        draft_data = self.pending_drafts[draft_id]
+        draft = draft_data["draft"]
+
+        with self.lock:
+            if draft_data["status"] == DraftStatus.PENDING:
+                claimed = True
+                draft_data["status"] = DraftStatus.PROCESSING_SAVE
+            else:
+                claimed = False
+
+        if not claimed:
+            say(text="Email has already been processed")
+            return None
+
         try:
-            draft_data = self.pending_drafts[draft_id]
-            draft = draft_data["draft"]
-            self.gmail_writer.save_draft(draft)
-
-            self._update_original_message(draft_id, "✅ *SAVED*", "success")
-
-            say(text="✅ Email draft saved successfully.")
+            result = self.gmail_writer.save_draft(draft)
 
         except Exception as e:
-            logging.exception("Error handling save request: %s", e)
-            say(text="❌ An error occurred while processing save request.")
+            logging.exception("Error saving draft: %s", e)
+            result = None
+
+        with self.lock:
+            if result:
+                draft_data["status"] = DraftStatus.SAVED
+                draft_data["saved_by"] = user_id
+                draft_data["saved_at"] = datetime.now()
+            else:
+                draft_data["status"] = DraftStatus.SAVE_UNCERTAIN
+
+        if result:
+            self._update_original_message(draft_id, "✅ *SAVED*", "success")
+            say(text=f"✅ Email saved successfully!\n*Message ID:* {result.get('id', 'N/A')}")
+        else:
+            say(text="Save status unknown, please check saved drafts folder")
+            logging.warning("Save status unknown for draft_id: %s", draft_id)
 
     def _update_original_message(self, draft_id: str, status_text: str, color: str) -> None:
         """Update the user with status message, removing original approval message and buttons

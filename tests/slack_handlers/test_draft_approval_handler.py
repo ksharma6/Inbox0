@@ -107,7 +107,6 @@ def test_saving_pending_draft_calls_save_draft_once(draft_approval_handler, gmai
     gmail_writer.send_draft.assert_not_called()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: save does not set status")
 def test_saving_pending_draft_changes_draft_status_to_saved(draft_approval_handler, gmail_writer, ack, say):
     """saving a pending draft changes its status to 'saved'"""
     handler = draft_approval_handler
@@ -165,7 +164,6 @@ def test_double_clicking_approve_calls_send_draft_once(draft_approval_handler, g
     gmail_writer.send_draft.assert_called_once()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#236: save does not set status")
 def test_click_save_then_approve_does_not_call_send_draft(draft_approval_handler, gmail_writer, ack, say):
     """clicking save then approve does not call gmail_writer.send_draft"""
 
@@ -194,6 +192,21 @@ def test_send_uncertain_status_if_send_draft_fails(draft_approval_handler, gmail
 
     gmail_writer.send_draft.assert_called_once()
     assert handler.pending_drafts[DRAFT_ID]["status"] == "send_uncertain"
+
+
+def test_save_uncertain_status_if_save_draft_fails(draft_approval_handler, gmail_writer, ack, say):
+    """check draft status updates to save_uncertain if gmail_writer.save_draft fails"""
+
+    handler = draft_approval_handler
+    _seed_draft(handler)
+
+    body = _make_body(action="save")
+    gmail_writer.save_draft.side_effect = TimeoutError
+    handler.handle_approval_action(ack, body, say)
+    handler.handle_approval_action(ack, body, say)
+
+    gmail_writer.save_draft.assert_called_once()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "save_uncertain"
 
 
 def test_gmail_writer_labels(mocker):
