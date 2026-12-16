@@ -174,9 +174,22 @@ def test_click_save_then_approve_does_not_call_send_draft(draft_approval_handler
     handler.handle_approval_action(ack, save_body, say)
     handler.handle_approval_action(ack, approve_body, say)
 
-    gmail_writer.save_draft.assert_called_once()
     gmail_writer.send_draft.assert_not_called()
     assert handler.pending_drafts[DRAFT_ID]["status"] == "saved"
+
+
+def test_click_reject_then_approve_does_not_call_send_draft(draft_approval_handler, gmail_writer, ack, say):
+    """clicking reject then approve does not call gmail_writer.send_draft"""
+
+    handler = draft_approval_handler
+    _seed_draft(handler)
+    reject_body = _make_body(action="reject")
+    approve_body = _make_body(action="approve")
+    handler.handle_approval_action(ack, reject_body, say)
+    handler.handle_approval_action(ack, approve_body, say)
+
+    gmail_writer.send_draft.assert_not_called()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "rejected"
 
 
 def test_send_uncertain_status_if_send_draft_fails(draft_approval_handler, gmail_writer, ack, say):

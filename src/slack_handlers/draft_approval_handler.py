@@ -59,9 +59,6 @@ class DraftApprovalHandler:
 
         self.lock = threading.Lock()
 
-    # def _claim_helper(self, draft: Dict):
-    #     pass
-
     def send_draft_for_approval(
         self, draft: Dict, slack_user_id: str, workflow_run_id: Optional[str] = None
     ) -> Optional[str]:
@@ -306,20 +303,24 @@ class DraftApprovalHandler:
             say (Say): Slack say function for responses
         """
         logging.info("Draft rejected - draft_id=%s user_id=%s", draft_id, user_id)
-        try:
-            draft_data = self.pending_drafts[draft_id]
 
-            self._update_original_message(draft_id, "❌ *REJECTED*", "danger")
+        draft_data = self.pending_drafts[draft_id]
 
-            say(text="❌ Email draft rejected.")
+        with self.lock:
+            if draft_data["status"] == DraftStatus.PENDING:
+                claimed = True
+                draft_data["status"] = DraftStatus.REJECTED
+                draft_data["rejected_by"] = user_id
+                draft_data["rejected_at"] = datetime.now()
+            else:
+                claimed = False
 
-            draft_data["status"] = DraftStatus.REJECTED
-            draft_data["rejected_by"] = user_id
-            draft_data["rejected_at"] = datetime.now()
+        if not claimed:
+            say(text="Email has already been processed")
+            return None
 
-        except Exception as e:
-            logging.exception("Error rejecting draft: %s", e)
-            say(text="❌ An error occurred while rejecting the draft.")
+        self._update_original_message(draft_id, "X *REJECTED*", "danger")
+        say(text="❌ Email draft rejected.")
 
     def _handle_save(self, draft_id: str, user_id: str, say: Say) -> None:
         """Handle draft save request
