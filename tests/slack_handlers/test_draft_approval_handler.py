@@ -1,3 +1,4 @@
+import threading
 from datetime import datetime, timedelta
 
 import pytest
@@ -220,6 +221,36 @@ def test_save_uncertain_status_if_save_draft_fails(draft_approval_handler, gmail
 
     gmail_writer.save_draft.assert_called_once()
     assert handler.pending_drafts[DRAFT_ID]["status"] == "save_uncertain"
+
+
+def test_concurrent_approve_clicks_calls_send_draft_once(draft_approval_handler, gmail_writer, ack, say):
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_send_draft(_draft):
+        started.set()
+        release.wait(timeout=2)
+        return {"id": "msg-01"}
+
+    handler = draft_approval_handler
+    _seed_draft(handler)
+    body = _make_body(action="approve")
+    gmail_writer.send_draft.side_effect = fake_send_draft
+
+    t1 = threading.Thread(target=handler.handle_approval_action, kwargs={"ack": ack, "body": body, "say": say})
+
+    t1.start()
+    assert started.wait(timeout=2)
+
+    handler.handle_approval_action(ack, body, say)
+    release.set()
+
+    t1.join(timeout=2)
+
+    gmail_writer.send_draft.assert_called_once()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "sent"
+    messages = [c.kwargs["text"] for c in say.call_args_list]
+    assert any("already been processed" in m for m in messages)
 
 
 def test_gmail_writer_labels(mocker):
