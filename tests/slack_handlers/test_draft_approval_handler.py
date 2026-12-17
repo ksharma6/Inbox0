@@ -165,6 +165,30 @@ def test_double_clicking_approve_calls_send_draft_once(draft_approval_handler, g
     gmail_writer.send_draft.assert_called_once()
 
 
+def test_clicking_expired_draft_does_not_call_send_draft(draft_approval_handler, gmail_writer, ack, say):
+    "clicking send on an expired drafte does not call send_draft"
+    handler = draft_approval_handler
+    _seed_draft(handler)
+    approve_body = _make_body(action="approve")
+    handler.draft_timeouts[DRAFT_ID] = datetime.now() - timedelta(days=1)
+    handler.handle_approval_action(ack, approve_body, say)
+
+    gmail_writer.send_draft.assert_not_called()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "expired"
+
+
+def test_timed_out_sent_draft_keeps_sent_status(draft_approval_handler, gmail_writer, ack, say):
+    """clicking approve on a sent draft after its timeout keeps status 'sent' and does not call send_draft"""
+    handler = draft_approval_handler
+    _seed_draft(handler, status="sent")
+    approve_body = _make_body(action="approve")
+    handler.draft_timeouts[DRAFT_ID] = datetime.now() - timedelta(days=1)
+    handler.handle_approval_action(ack, approve_body, say)
+
+    gmail_writer.send_draft.assert_not_called()
+    assert handler.pending_drafts[DRAFT_ID]["status"] == "sent"
+
+
 def test_click_save_then_approve_does_not_call_send_draft(draft_approval_handler, gmail_writer, ack, say):
     """clicking save then approve does not call gmail_writer.send_draft"""
 
