@@ -1,6 +1,8 @@
 import logging
+import threading
 import uuid
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Dict, Optional
 
 from slack_bolt import App
@@ -16,26 +18,51 @@ LABELS = {
 }
 
 
-class DraftApprovalHandler:
-    """
-    Handles email draft approvals through Slack interactive components.
-    Manages draft storage, approval/rejection workflows, and user notifications.
+class DraftStatus(str, Enum):
+    """Review status of a draft surfaced for approval.
 
-    attributes:
-        gmail_writer (GmailWriter): Initialized GmailWriter instance
-        slack_app (App): Initialized Slack App instance
-        pending_drafts (Dict): Store pending drafts: {draft_id: draft_data}
-        draft_timeouts (Dict): Store timeout info: {draft_id: expiry_time}
-        DRAFT_TIMEOUT_HOURS (int): Drafts expire after set number of hours (24 hours by default)
+    A draft starts as ``PENDING`` and leaves it at most once. ``PROCESSING_SEND``
+    and ``PROCESSING_SAVE`` mark a claimed draft whose Gmail call is in progress.
+    ``SENT``, ``SAVED``, ``REJECTED``, and ``EXPIRED`` are final outcomes.
+    ``SEND_UNCERTAIN`` and ``SAVE_UNCERTAIN`` are final statuses recorded when the
+    Gmail call raised or returned no result, so its outcome is unknown.
+    Members compare equal to their string values.
+    """
+
+    EXPIRED = "expired"
+    PENDING = "pending"
+    PROCESSING_SAVE = "processing_save"
+    PROCESSING_SEND = "processing_send"
+    SENT = "sent"
+    SEND_UNCERTAIN = "send_uncertain"
+    SAVED = "saved"
+    SAVE_UNCERTAIN = "save_uncertain"
+    REJECTED = "rejected"
+
+
+class DraftApprovalHandler:
+    """Posts email drafts to Slack for review and applies approve, reject, and save actions.
+
+    Each draft moves out of ``pending`` at most once. Status checks and updates
+    are guarded by a lock so concurrent clicks on the same draft cannot both
+    act on it.
+
+    Attributes:
+        gmail_writer (GmailWriter): Writer used to send or save drafts in Gmail.
+        slack_app (App): Slack Bolt app used to post and update approval messages.
+        pending_drafts (Dict): Draft records keyed by draft ID, including their
+            current status. Records are kept after a draft reaches a final status.
+        draft_timeouts (Dict): Expiry time for each draft, keyed by draft ID.
+        DRAFT_TIMEOUT_HOURS (int): Hours before a pending draft expires. Defaults to 24.
+        lock (threading.Lock): Guards every read and write of a draft's status.
     """
 
     def __init__(self, gmail_writer: GmailWriter, slack_app: App):
-        """
-        Initialize the draft approval handler.
+        """Create a handler with empty draft storage.
 
-        parameters:
-            gmail_writer (GmailWriter): Initialized GmailWriter instance
-            slack_app (App): Initialized Slack App instance
+        Args:
+            gmail_writer (GmailWriter): Writer used to send or save drafts in Gmail.
+            slack_app (App): Slack Bolt app used to post and update approval messages.
         """
         self.gmail_writer = gmail_writer
         self.slack_app = slack_app
@@ -43,19 +70,28 @@ class DraftApprovalHandler:
         self.draft_timeouts = {}
         self.DRAFT_TIMEOUT_HOURS = 24
 
-    def send_draft_for_approval(
-        self, draft: Dict, slack_user_id: str, workflow_run_id: Optional[str] = None
-    ) -> Optional[str]:
-        """
-        Send a draft email for approval with interactive buttons.
+        self.lock = threading.Lock()
 
-        parameters:
-            draft (Dict): Gmail draft dictionary from create_draft()
-            slack_user_id (str): Slack user ID to send approval request to
-            workflow_run_id (Optional[str]): Workflow run ID to resume when the user acts on the draft
+    def send_draft_for_approval(self, draft: Dict, slack_user_id: str, workflow_run_id: Optional[str] = None) -> str:
+        """Store a draft as pending and post it to Slack with approve, reject, and save buttons.
+
+        Records the draft in ``pending_drafts`` with status ``pending``, sets its
+        expiry time, posts the approval message, and stores the Slack message
+        timestamp and channel on the draft record.
+
+        Args:
+            draft (Dict): Gmail draft dictionary returned by ``create_draft()``.
+            slack_user_id (str): Slack user ID the approval message is sent to.
+            workflow_run_id (Optional[str]): Workflow run ID embedded in the button
+                values so the run can be resumed after an action. Defaults to None,
+                which uses the legacy button value format.
 
         Returns:
-            str: The draft ID for tracking, or None if failed to send draft for approval
+            str: The generated draft ID.
+
+        Raises:
+            SlackApiError: If Slack rejects the approval message.
+            Exception: If decoding the draft or posting the message fails for any other reason.
         """
         try:
             draft_id = str(uuid.uuid4())
@@ -69,7 +105,7 @@ class DraftApprovalHandler:
                 "slack_user_id": slack_user_id,
                 "workflow_run_id": workflow_run_id,
                 "created_at": datetime.now(),
-                "status": "pending",
+                "status": DraftStatus.PENDING,
             }
 
             self.draft_timeouts[draft_id] = datetime.now() + timedelta(hours=self.DRAFT_TIMEOUT_HOURS)
@@ -99,16 +135,19 @@ class DraftApprovalHandler:
     def _create_approval_message(
         self, decoded_draft: Dict, draft_id: str, workflow_run_id: Optional[str] = None
     ) -> Dict:
-        """
-        Create the approval message with interactive buttons.
+        """Build the Slack message text and blocks for a draft approval request.
 
-        parameters:
-            decoded_draft (Dict): Decoded draft data
-            draft_id (str): Unique draft identifier
-            workflow_run_id (Optional[str]): Workflow run ID to include in Slack action values
+        Button labels depend on the writer's app mode.
+
+        Args:
+            decoded_draft (Dict): Decoded draft with sender, recipient, subject,
+                body, and optional attachment fields.
+            draft_id (str): Unique draft identifier embedded in the button values.
+            workflow_run_id (Optional[str]): Workflow run ID embedded in the button
+                values. Defaults to None, which uses the legacy ``action_draftid`` format.
 
         Returns:
-            Dict: Message text and blocks for Slack approval message
+            Dict: A dictionary with ``text`` and ``blocks`` keys for ``chat_postMessage``.
         """
         labels = LABELS[self.gmail_writer.app_mode]
 
@@ -187,13 +226,17 @@ class DraftApprovalHandler:
         return {"text": text, "blocks": blocks}
 
     def handle_approval_action(self, ack: Ack, body: Dict, say: Say) -> None:
-        """
-        Handle approval/rejection button clicks.
+        """Acknowledge a Slack button click and dispatch it to the matching action handler.
 
-        parameters:
-            ack (Ack): Slack acknowledgment function
-            body (Dict): Request body containing action details
-            say (Say): Slack say function for responses
+        Replies with an error if the draft is unknown. If a pending draft has
+        passed its expiry time, marks it ``expired`` and replies without acting.
+        Errors are logged and reported to the user instead of raised.
+
+        Args:
+            ack (Ack): Slack acknowledgment function, called first.
+            body (Dict): Slack interaction payload containing the user ID and the
+                clicked button's value.
+            say (Say): Slack function used to reply to the user.
         """
         try:
             ack()
@@ -213,12 +256,19 @@ class DraftApprovalHandler:
                 say(text="❌ This draft has expired or doesn't exist.")
                 return
 
-            # Check if draft has expired
-            if datetime.now() > self.draft_timeouts[draft_id]:
-                say(text="❌ This draft has expired.")
-                self._cleanup_draft(draft_id)
-                return
+            # check if draft is expired
+            with self.lock:
+                draft_data = self.pending_drafts[draft_id]
 
+                if datetime.now() > self.draft_timeouts[draft_id] and draft_data["status"] == DraftStatus.PENDING:
+                    expired = True
+                    draft_data["status"] = DraftStatus.EXPIRED
+                else:
+                    expired = False
+
+            if expired:
+                say(text="❌ This draft has expired.")
+                return
             # Handle different actions
             if action_type == "approve":
                 self._handle_approve(draft_id, user_id, say)
@@ -234,89 +284,150 @@ class DraftApprovalHandler:
             say(text="❌ An error occurred while processing your request.")
 
     def _handle_approve(self, draft_id: str, user_id: str, say: Say) -> None:
-        """Handle draft approval request
+        """Send a pending draft through Gmail and record the outcome.
 
-        parameters:
-            draft_id (str): Unique draft identifier
-            user_id (str): Slack user ID
-            say (Say): Slack say function for responses
+        Claims the draft by moving it from ``pending`` to ``processing_send``
+        under the lock. If the draft is not pending, replies that it was already
+        processed and does nothing else. After the Gmail call, records ``sent``
+        on a truthy result or ``send_uncertain`` on an exception or falsy result,
+        then updates the Slack message and replies to the user.
+
+        Args:
+            draft_id (str): Unique draft identifier.
+            user_id (str): Slack user ID of the user who clicked approve.
+            say (Say): Slack function used to reply to the user.
         """
         logging.info("Draft approved - draft_id=%s user_id=%s", draft_id, user_id)
-        try:
-            draft_data = self.pending_drafts[draft_id]
-            draft = draft_data["draft"]
+        draft_data = self.pending_drafts[draft_id]
+        draft = draft_data["draft"]
 
-            result = self.gmail_writer.send_draft(draft)
-
-            if result:
-                self._update_original_message(draft_id, "✅ *APPROVED & SENT*", "success")
-                say(text=f"✅ Email approved and sent successfully!\n*Message ID:* {result.get('id', 'N/A')}")
-
-                draft_data["status"] = "approved"
-                draft_data["approved_by"] = user_id
-                draft_data["approved_at"] = datetime.now()
-
+        with self.lock:
+            if draft_data["status"] == DraftStatus.PENDING:
+                claimed = True
+                draft_data["status"] = DraftStatus.PROCESSING_SEND
             else:
-                say(text="❌ Failed to send email. Please try again.")
-                self._cleanup_draft(draft_id)
+                claimed = False
+
+        if not claimed:
+            say(text="Email has already been processed")
+            return None
+
+        try:
+            result = self.gmail_writer.send_draft(draft)
 
         except Exception as e:
             logging.exception("Error approving draft: %s", e)
-            say(text="❌ An error occurred while sending the email.")
+            result = None
+
+        with self.lock:
+            if result:
+                draft_data["status"] = DraftStatus.SENT
+                draft_data["approved_by"] = user_id
+                draft_data["approved_at"] = datetime.now()
+            else:
+                draft_data["status"] = DraftStatus.SEND_UNCERTAIN
+
+        if result:
+            self._update_original_message(draft_id, "✅ *APPROVED & SENT*", "success")
+            say(text=f"✅ Email approved and sent successfully!\n*Message ID:* {result.get('id', 'N/A')}")
+        else:
+            say(text="Send status unknown, please check sent folder")
+            logging.warning("Send status unknown for draft_id: %s", draft_id)
 
     def _handle_reject(self, draft_id: str, user_id: str, say: Say) -> None:
-        """Handle draft rejection request
+        """Mark a pending draft as rejected without calling Gmail.
 
-        parameters:
-            draft_id (str): Unique draft identifier
-            user_id (str): Slack user ID
-            say (Say): Slack say function for responses
+        Moves the draft from ``pending`` to ``rejected`` under the lock. If the
+        draft is not pending, replies that it was already processed and does
+        nothing else. Then updates the Slack message and replies to the user.
+
+        Args:
+            draft_id (str): Unique draft identifier.
+            user_id (str): Slack user ID of the user who clicked reject.
+            say (Say): Slack function used to reply to the user.
         """
         logging.info("Draft rejected - draft_id=%s user_id=%s", draft_id, user_id)
-        try:
-            draft_data = self.pending_drafts[draft_id]
 
-            self._update_original_message(draft_id, "❌ *REJECTED*", "danger")
+        draft_data = self.pending_drafts[draft_id]
 
-            say(text="❌ Email draft rejected.")
+        with self.lock:
+            if draft_data["status"] == DraftStatus.PENDING:
+                claimed = True
+                draft_data["status"] = DraftStatus.REJECTED
+                draft_data["rejected_by"] = user_id
+                draft_data["rejected_at"] = datetime.now()
+            else:
+                claimed = False
 
-            draft_data["status"] = "rejected"
-            draft_data["rejected_by"] = user_id
-            draft_data["rejected_at"] = datetime.now()
+        if not claimed:
+            say(text="Email has already been processed")
+            return None
 
-        except Exception as e:
-            logging.exception("Error rejecting draft: %s", e)
-            say(text="❌ An error occurred while rejecting the draft.")
+        self._update_original_message(draft_id, "X *REJECTED*", "danger")
+        say(text="❌ Email draft rejected.")
 
     def _handle_save(self, draft_id: str, user_id: str, say: Say) -> None:
-        """Handle draft save request
+        """Save a pending draft to Gmail drafts and record the outcome.
 
-        parameters:
-            draft_id (str): Unique draft identifier
-            user_id (str): Slack user ID
-            say (Say): Slack say function for responses
+        Claims the draft by moving it from ``pending`` to ``processing_save``
+        under the lock. If the draft is not pending, replies that it was already
+        processed and does nothing else. After the Gmail call, records ``saved``
+        on a truthy result or ``save_uncertain`` on an exception or falsy result,
+        then updates the Slack message and replies to the user.
+
+        Args:
+            draft_id (str): Unique draft identifier.
+            user_id (str): Slack user ID of the user who clicked save.
+            say (Say): Slack function used to reply to the user.
         """
         logging.info("Draft saved - draft_id=%s user_id=%s", draft_id, user_id)
+
+        draft_data = self.pending_drafts[draft_id]
+        draft = draft_data["draft"]
+
+        with self.lock:
+            if draft_data["status"] == DraftStatus.PENDING:
+                claimed = True
+                draft_data["status"] = DraftStatus.PROCESSING_SAVE
+            else:
+                claimed = False
+
+        if not claimed:
+            say(text="Email has already been processed")
+            return None
+
         try:
-            draft_data = self.pending_drafts[draft_id]
-            draft = draft_data["draft"]
-            self.gmail_writer.save_draft(draft)
-
-            self._update_original_message(draft_id, "✅ *SAVED*", "success")
-
-            say(text="✅ Email draft saved successfully.")
+            result = self.gmail_writer.save_draft(draft)
 
         except Exception as e:
-            logging.exception("Error handling save request: %s", e)
-            say(text="❌ An error occurred while processing save request.")
+            logging.exception("Error saving draft: %s", e)
+            result = None
+
+        with self.lock:
+            if result:
+                draft_data["status"] = DraftStatus.SAVED
+                draft_data["saved_by"] = user_id
+                draft_data["saved_at"] = datetime.now()
+            else:
+                draft_data["status"] = DraftStatus.SAVE_UNCERTAIN
+
+        if result:
+            self._update_original_message(draft_id, "✅ *SAVED*", "success")
+            say(text=f"✅ Email saved successfully!\n*Message ID:* {result.get('id', 'N/A')}")
+        else:
+            say(text="Save status unknown, please check saved drafts folder")
+            logging.warning("Save status unknown for draft_id: %s", draft_id)
 
     def _update_original_message(self, draft_id: str, status_text: str, color: str) -> None:
-        """Update the user with status message, removing original approval message and buttons
+        """Replace the original Slack approval message with a status message and no buttons.
 
-        parameters:
-            draft_id (str): Unique draft identifier
-            status_text (str): Status text
-            color (str): Color
+        Does nothing if the draft has no stored Slack message timestamp or
+        channel. Errors are logged and not raised.
+
+        Args:
+            draft_id (str): Unique draft identifier.
+            status_text (str): Text shown in place of the approval message.
+            color (str): Status color label. Currently only logged.
         """
         logging.info(
             "Updating original message - draft_id=%s status_text=%s color=%s",
@@ -344,15 +455,3 @@ class DraftApprovalHandler:
                 )
         except Exception as e:
             logging.exception("Error updating original message: %s", e)
-
-    def _cleanup_draft(self, draft_id: str) -> None:
-        """Remove draft from storage
-
-        parameters:
-            draft_id (str): Unique draft identifier
-        """
-        logging.info("Cleaning up draft - draft_id=%s", draft_id)
-        if draft_id in self.pending_drafts:
-            del self.pending_drafts[draft_id]
-        if draft_id in self.draft_timeouts:
-            del self.draft_timeouts[draft_id]
